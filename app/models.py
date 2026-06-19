@@ -5,12 +5,14 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
     ForeignKey,
     Integer,
     String,
+    Text,
 )
 from sqlalchemy.orm import relationship
 
@@ -42,9 +44,16 @@ class Station(Base):
     battery_ready = Column(Integer, nullable=False, default=0)
     # 运营状态：running 运营中 / maintenance 维护中 / offline 离线
     status = Column(String(16), nullable=False, default="running")
+    # 地理位置（经纬度）
+    longitude = Column(Float, nullable=True)
+    latitude = Column(Float, nullable=True)
+    # 电池充电时长（分钟）：换下来的电池需要充多久才能再次使用
+    battery_charge_duration = Column(Integer, nullable=False, default=60)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     swaps = relationship("SwapRecord", back_populates="station")
+    reservations = relationship("Reservation", back_populates="station")
+    waitlist_entries = relationship("WaitlistEntry", back_populates="station")
 
 
 class Vehicle(Base):
@@ -62,6 +71,8 @@ class Vehicle(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     swaps = relationship("SwapRecord", back_populates="vehicle")
+    reservations = relationship("Reservation", back_populates="vehicle")
+    waitlist_entries = relationship("WaitlistEntry", back_populates="vehicle")
 
 
 class SwapRecord(Base):
@@ -78,3 +89,61 @@ class SwapRecord(Base):
 
     vehicle = relationship("Vehicle", back_populates="swaps")
     station = relationship("Station", back_populates="swaps")
+    reservation = relationship("Reservation", back_populates="swap_record", uselist=False)
+
+
+class Reservation(Base):
+    """换电预约。"""
+
+    __tablename__ = "reservations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    station_id = Column(Integer, ForeignKey("stations.id"), nullable=False, index=True)
+    # 预约状态：reserved 预约中 / completed 已完成 / cancelled 已取消 / expired 已过期
+    status = Column(String(16), nullable=False, default="reserved", index=True)
+    # 计划换电后电量
+    planned_soc_after = Column(Float, nullable=False, default=100.0)
+    # 计划开始时间（可选，不传则为即时预约）
+    planned_start_time = Column(DateTime, nullable=True, index=True)
+    # 换电服务时长（分钟）
+    service_duration = Column(Integer, nullable=False, default=15)
+    # 占用结束时间 = planned_start_time + service_duration + station.battery_charge_duration
+    occupied_until = Column(DateTime, nullable=True, index=True)
+    # 核销后关联的换电记录
+    swap_record_id = Column(Integer, ForeignKey("swap_records.id"), nullable=True)
+    # 核销时间
+    completed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    expired_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    # 备注
+    notes = Column(Text, nullable=True)
+
+    vehicle = relationship("Vehicle", back_populates="reservations")
+    station = relationship("Station", back_populates="reservations")
+    swap_record = relationship("SwapRecord", back_populates="reservation")
+
+
+class WaitlistEntry(Base):
+    """候补队列条目（预约满时排队等待）。"""
+
+    __tablename__ = "waitlist"
+
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    station_id = Column(Integer, ForeignKey("stations.id"), nullable=False, index=True)
+    planned_soc_after = Column(Float, nullable=False, default=100.0)
+    planned_start_time = Column(DateTime, nullable=True, index=True)
+    service_duration = Column(Integer, nullable=False, default=15)
+    occupied_until = Column(DateTime, nullable=True)
+    # 排队顺序（按创建时间先后，先来先到）
+    position = Column(Integer, nullable=False, default=0)
+    # 是否已转正为正式预约
+    promoted = Column(Boolean, nullable=False, default=False)
+    promoted_reservation_id = Column(Integer, ForeignKey("reservations.id"), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+    vehicle = relationship("Vehicle", back_populates="waitlist_entries")
+    station = relationship("Station", back_populates="waitlist_entries")
