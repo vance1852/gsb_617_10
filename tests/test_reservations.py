@@ -31,6 +31,21 @@
 - POST /api/reservations/expire                  批量过期，body {as_of, station_id?}
 - GET  /api/reservations/availability            ?station_id= &at=   返回 {available}
 - GET  /api/reservations/recommend               ?lat= &lng= &at=    返回评分推荐站点列表
+- POST /api/reservations/{id}/reschedule         改期，body {start_at, service_minutes?, station_id?}
+- GET  /api/reservations/timeline                ?station_id= &from= &to=  返回 {intervals, peak}
+
+补充行为（实现必须遵循）：
+- 候补：POST /api/reservations 创建时 body 可带 waitlist=true。当因容量不足本应拒绝时，若 waitlist=true
+  则创建为 status="waitlisted"（候补，不占用容量），返回 201；若未带 waitlist 则返回 409。
+- 自动递补：当某站容量被释放（取消 / 过期 / 改期离开该窗口）后，应按创建时间 FIFO，将该站
+  「其时间窗此刻能放得下」的 waitlisted 预约自动转为 reserved（占用容量后继续尝试下一条）。
+- 最早可约建议：因容量不足返回 409 时，响应体须为顶层 JSON {"detail": ..., "next_available_at": <ISO 或 null>}，
+  next_available_at 为不早于请求 start_at、且相同时长窗口能被容纳的最早开始时刻（无则为 null）。
+  注意需用 JSONResponse 返回顶层字段，而非默认 HTTPException 的嵌套 detail。
+- 改期（reschedule）：仅 reserved 可改期（否则 409）；改期需对新时间窗/新站点重新做运营状态、容量
+  （排除自身占用后核算）与同车重叠校验；改期成功后释放原窗口容量并可能触发自动递补。
+- 时间线（timeline）：返回某站在 [from, to) 内所有 reserved 预约的占用区间
+  intervals=[{reservation_id, vehicle_id, start_at, end_at}]（按 start 升序），以及该区间内的并发占用峰值 peak。
 """
 import uuid
 
@@ -320,3 +335,119 @@ def test_recommend_scored_and_filtered():
     assert scores == sorted(scores, reverse=True)
     ids = [x["station_id"] for x in items]
     assert ids.index(near["id"]) < ids.index(far["id"])
+
+
+def _waitlist(h, vehicle_id, station_id, start, service=60):
+    return client.post(
+        "/api/reservations",
+        json={
+            "vehicle_id": vehicle_id,
+            "station_id": station_id,
+            "start_at": _t(start),
+            "service_minutes": service,
+            "waitlist": True,
+        },
+        headers=h,
+    )
+
+
+def test_reschedule_frees_and_revalidates():
+    h = _headers()
+    st = _new_station(h, battery_ready=1, recharge_minutes=0)
+    v1, v2 = _new_vehicle(h), _new_vehicle(h)
+    r1 = _reserve(h, v1["id"], st["id"], start="08:00", service=60)
+    assert r1.status_code == 201
+    rid1 = r1.json()["id"]
+    # 改期到 [10:00,11:00)
+    rs = client.post(
+        f"/api/reservations/{rid1}/reschedule",
+        json={"start_at": _t("10:00"), "service_minutes": 60},
+        headers=h,
+    )
+    assert rs.status_code == 200, rs.text
+    assert rs.json()["status"] == "reserved"
+    # 原 08:00 窗口已释放，另一辆车可成功预约
+    r2 = _reserve(h, v2["id"], st["id"], start="08:00", service=60)
+    assert r2.status_code == 201
+    rid2 = r2.json()["id"]
+    # 把 r2 改期到与 r1 冲突的 [10:30,11:30) → 409
+    bad = client.post(
+        f"/api/reservations/{rid2}/reschedule",
+        json={"start_at": _t("10:30"), "service_minutes": 60},
+        headers=h,
+    )
+    assert bad.status_code == 409
+    # 完成后不可再改期
+    assert client.post(f"/api/reservations/{rid2}/complete", json={"soc_before": 5.0}, headers=h).status_code == 200
+    assert client.post(
+        f"/api/reservations/{rid2}/reschedule",
+        json={"start_at": _t("14:00"), "service_minutes": 60},
+        headers=h,
+    ).status_code == 409
+
+
+def test_waitlist_and_auto_promote():
+    h = _headers()
+    st = _new_station(h, battery_ready=1, recharge_minutes=0)
+    v1, v2, v3 = _new_vehicle(h), _new_vehicle(h), _new_vehicle(h)
+    r1 = _reserve(h, v1["id"], st["id"], start="08:00", service=60)
+    assert r1.status_code == 201
+    # 容量满时带 waitlist 进候补
+    wl = _waitlist(h, v2["id"], st["id"], start="08:30", service=60)
+    assert wl.status_code == 201
+    assert wl.json()["status"] == "waitlisted"
+    rid2 = wl.json()["id"]
+    # 不带 waitlist 仍 409
+    assert _reserve(h, v3["id"], st["id"], start="08:30", service=60).status_code == 409
+    # 取消 r1 → 自动递补 r2
+    assert client.post(f"/api/reservations/{r1.json()['id']}/cancel", headers=h).status_code == 200
+    assert client.get(f"/api/reservations/{rid2}", headers=h).json()["status"] == "reserved"
+
+
+def test_waitlist_fifo_partial_promote():
+    h = _headers()
+    st = _new_station(h, battery_ready=1, recharge_minutes=0)
+    v1, v2, v3 = _new_vehicle(h), _new_vehicle(h), _new_vehicle(h)
+    r1 = _reserve(h, v1["id"], st["id"], start="08:00", service=60)
+    assert r1.status_code == 201
+    w2 = _waitlist(h, v2["id"], st["id"], start="08:30", service=60)
+    w3 = _waitlist(h, v3["id"], st["id"], start="08:45", service=60)
+    assert w2.status_code == 201 and w2.json()["status"] == "waitlisted"
+    assert w3.status_code == 201 and w3.json()["status"] == "waitlisted"
+    # 取消 r1：两条候补窗口互相重叠，1 块电池只能补 1 条，按 FIFO 补最早的 w2
+    assert client.post(f"/api/reservations/{r1.json()['id']}/cancel", headers=h).status_code == 200
+    assert client.get(f"/api/reservations/{w2.json()['id']}", headers=h).json()["status"] == "reserved"
+    assert client.get(f"/api/reservations/{w3.json()['id']}", headers=h).json()["status"] == "waitlisted"
+
+
+def test_next_available_on_capacity_reject():
+    h = _headers()
+    st = _new_station(h, battery_ready=1, recharge_minutes=0)
+    v1, v2 = _new_vehicle(h), _new_vehicle(h)
+    assert _reserve(h, v1["id"], st["id"], start="08:00", service=60).status_code == 201
+    r = _reserve(h, v2["id"], st["id"], start="08:30", service=60)
+    assert r.status_code == 409
+    # 最早可容纳同等时长窗口的开始时刻 = v1 占用结束的 09:00
+    assert r.json()["next_available_at"] == _t("09:00")
+
+
+def test_timeline():
+    h = _headers()
+    st = _new_station(h, battery_ready=2, recharge_minutes=0)
+    v1, v2, v3 = _new_vehicle(h), _new_vehicle(h), _new_vehicle(h)
+    r1 = _reserve(h, v1["id"], st["id"], start="08:00", service=60)   # [08:00,09:00)
+    r2 = _reserve(h, v2["id"], st["id"], start="08:30", service=90)   # [08:30,10:00)
+    r3 = _reserve(h, v3["id"], st["id"], start="11:00", service=60)   # [11:00,12:00)
+    assert r1.status_code == 201 and r2.status_code == 201 and r3.status_code == 201
+    assert client.post(f"/api/reservations/{r3.json()['id']}/cancel", headers=h).status_code == 200
+    tl = client.get(
+        f"/api/reservations/timeline?station_id={st['id']}&from={_t('00:00')}&to={_t('23:00')}",
+        headers=h,
+    )
+    assert tl.status_code == 200
+    body = tl.json()
+    res_ids = [i["reservation_id"] for i in body["intervals"]]
+    assert r1.json()["id"] in res_ids and r2.json()["id"] in res_ids
+    assert r3.json()["id"] not in res_ids  # 已取消不计入
+    # [08:30,09:00) 内 r1、r2 同时占用 → 并发峰值 2
+    assert body["peak"] == 2
