@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from .auth import hash_password
 from .config import DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME
 from .database import Base, SessionLocal, engine
-from .models import Station, SwapRecord, User, Vehicle
+from .models import Reservation, Station, SwapRecord, User, Vehicle  # noqa: F401
 
 
 def init_db() -> None:

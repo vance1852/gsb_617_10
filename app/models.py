@@ -42,9 +42,15 @@ class Station(Base):
     battery_ready = Column(Integer, nullable=False, default=0)
     # 运营状态：running 运营中 / maintenance 维护中 / offline 离线
     status = Column(String(16), nullable=False, default="running")
+    # 经纬度（用于推荐时的距离打分）
+    latitude = Column(Float, nullable=True)
+    longitude = Column(Float, nullable=True)
+    # 单块电池换下后的充电时长（分钟）：影响一次预约对电池的占用窗口
+    charging_minutes = Column(Integer, nullable=False, default=60)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     swaps = relationship("SwapRecord", back_populates="station")
+    reservations = relationship("Reservation", back_populates="station")
 
 
 class Vehicle(Base):
@@ -62,6 +68,7 @@ class Vehicle(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     swaps = relationship("SwapRecord", back_populates="vehicle")
+    reservations = relationship("Reservation", back_populates="vehicle")
 
 
 class SwapRecord(Base):
@@ -78,3 +85,35 @@ class SwapRecord(Base):
 
     vehicle = relationship("Vehicle", back_populates="swaps")
     station = relationship("Station", back_populates="swaps")
+
+
+class Reservation(Base):
+    """换电预约。
+
+    一次预约会在 [planned_start, planned_start + service_minutes + station.charging_minutes) 这段
+    时间窗内占用站点的一块电池容量；同一时刻并发占用数不能超过站点 battery_ready。
+    终态（completed/cancelled/expired）不再占用容量。
+    """
+
+    __tablename__ = "reservations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    station_id = Column(Integer, ForeignKey("stations.id"), nullable=False, index=True)
+
+    planned_start = Column(DateTime, nullable=False, index=True)
+    service_minutes = Column(Integer, nullable=False, default=10)
+    # 创建时刻冻结的电池充电时长（分钟），保证窗口稳定
+    charging_minutes = Column(Integer, nullable=False, default=60)
+    planned_soc_after = Column(Float, nullable=False, default=100.0)
+
+    # reserved 预约中 / waitlisted 候补 / completed 已完成 / cancelled 已取消 / expired 已过期
+    status = Column(String(16), nullable=False, default="reserved", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    swap_record_id = Column(Integer, ForeignKey("swap_records.id"), nullable=True)
+
+    vehicle = relationship("Vehicle", back_populates="reservations")
+    station = relationship("Station", back_populates="reservations")
+    swap_record = relationship("SwapRecord")
