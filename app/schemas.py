@@ -30,6 +30,9 @@ class StationBase(BaseModel):
     address: str = ""
     slot_total: int = Field(0, ge=0)
     battery_ready: int = Field(0, ge=0)
+    charge_duration: int = Field(60, ge=0)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     status: str = Field("running", pattern="^(running|maintenance|offline)$")
 
 
@@ -42,6 +45,9 @@ class StationUpdate(BaseModel):
     address: Optional[str] = None
     slot_total: Optional[int] = Field(None, ge=0)
     battery_ready: Optional[int] = Field(None, ge=0)
+    charge_duration: Optional[int] = Field(None, ge=0)
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     status: Optional[str] = Field(None, pattern="^(running|maintenance|offline)$")
 
 
@@ -99,6 +105,87 @@ class SwapOut(BaseModel):
     station_name: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
+
+# ---------- 换电预约 ----------
+class ReservationCreate(BaseModel):
+    vehicle_id: int
+    station_id: int
+    start_time: Optional[datetime] = None
+    service_duration: int = Field(10, ge=1)
+    planned_soc_after: float = Field(100.0, gt=0, le=100)
+    waitlist_if_full: bool = False
+
+
+class ReservationReschedule(BaseModel):
+    station_id: Optional[int] = None
+    start_time: Optional[datetime] = None
+    service_duration: Optional[int] = Field(None, ge=1)
+
+
+class ReservationComplete(BaseModel):
+    soc_before: float = Field(..., ge=0, le=100)
+    soc_after: Optional[float] = Field(None, ge=0, le=100)
+    swapped_at: Optional[datetime] = None
+
+
+class ReservationOut(BaseModel):
+    id: int
+    vehicle_id: int
+    station_id: int
+    start_time: datetime
+    service_duration: int
+    planned_soc_after: float
+    status: str
+    swap_record_id: Optional[int] = None
+    waitlist_position: Optional[int] = None
+    vehicle_plate: Optional[str] = None
+    station_name: Optional[str] = None
+    created_at: datetime
+    completed_at: Optional[datetime] = None
+    cancelled_at: Optional[datetime] = None
+    expired_at: Optional[datetime] = None
+
+    model_config = {"from_attributes": True}
+
+
+class StationAvailability(BaseModel):
+    station_id: int
+    station_name: str
+    available: int
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    distance_km: Optional[float] = None
+    score: Optional[float] = None
+
+
+class CapacityInfo(BaseModel):
+    available: int
+    total: int
+    peak_concurrent: Optional[int] = None
+
+
+class TimelineEntry(BaseModel):
+    start: datetime
+    end: datetime
+    reservation_id: int
+    vehicle_id: int
+
+
+class TimelineResponse(BaseModel):
+    station_id: int
+    station_name: str
+    start: datetime
+    end: datetime
+    total_capacity: int
+    peak_concurrent: int
+    entries: list[TimelineEntry]
+
+
+class EarliestSlot(BaseModel):
+    station_id: int
+    station_name: str
+    earliest_start: datetime
 
 
 # ---------- 仪表盘 ----------
