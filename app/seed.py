@@ -38,10 +38,14 @@ def _seed_business(db: Session) -> None:
         return
 
     stations = [
-        Station(name="城东物流园换电站", address="城东大道 128 号", slot_total=20, battery_ready=14, status="running"),
-        Station(name="临港枢纽换电站", address="临港四路 9 号", slot_total=16, battery_ready=11, status="running"),
-        Station(name="北郊配送中心换电站", address="北环高速出口 3 公里", slot_total=12, battery_ready=4, status="maintenance"),
-        Station(name="高新园区换电站", address="科创路 66 号", slot_total=24, battery_ready=20, status="running"),
+        Station(name="城东物流园换电站", address="城东大道 128 号", slot_total=20, battery_ready=14, status="running",
+                longitude=121.55, latitude=31.23, charge_duration=60),
+        Station(name="临港枢纽换电站", address="临港四路 9 号", slot_total=16, battery_ready=11, status="running",
+                longitude=121.75, latitude=31.15, charge_duration=45),
+        Station(name="北郊配送中心换电站", address="北环高速出口 3 公里", slot_total=12, battery_ready=4, status="maintenance",
+                longitude=121.45, latitude=31.35, charge_duration=90),
+        Station(name="高新园区换电站", address="科创路 66 号", slot_total=24, battery_ready=20, status="running",
+                longitude=121.60, latitude=31.28, charge_duration=50),
     ]
     db.add_all(stations)
     db.flush()
